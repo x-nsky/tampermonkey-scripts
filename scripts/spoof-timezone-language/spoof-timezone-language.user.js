@@ -1,8 +1,8 @@
 // ==UserScript==
-// @name         修改浏览器时区与语言（英语优先版）
+// @name         隐私检测防护
 // @namespace    http://tampermonkey.net/
-// @version      1.4.2
-// @description  默认将英语作为第一语言，并按目标时区匹配“en + 本地语言”；补齐 Date 取值与 WebRTC 防泄露
+// @version      1.4.3
+// @description  伪装浏览器时区、语言与 WebRTC，防止隐私检测泄露；默认英语优先，按目标时区匹配“en + 本地语言”
 // @match        *://*/*
 // @run-at       document-start
 // @updateURL    https://raw.githubusercontent.com/x-nsky/tampermonkey-scripts/main/scripts/spoof-timezone-language/spoof-timezone-language.user.js
