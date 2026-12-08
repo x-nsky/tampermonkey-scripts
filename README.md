@@ -6,7 +6,7 @@ Tampermonkey userscripts collection.
 
 | 脚本 | 功能 | 安装 |
 | --- | --- | --- |
-| 修改浏览器时区与语言（隐蔽增强版） v1.3 | 按目标时区自动匹配“本地语言 + en”，伪造时区与 navigator 语言接口 | [安装](https://raw.githubusercontent.com/x-nsky/tampermonkey-scripts/main/scripts/spoof-timezone-language/spoof-timezone-language.user.js) |
+| 修改浏览器时区与语言（英语优先版） v1.4.1 | 按目标时区自动匹配“en + 本地语言”，伪造时区与 navigator 语言接口 | [安装](https://raw.githubusercontent.com/x-nsky/tampermonkey-scripts/main/scripts/spoof-timezone-language/spoof-timezone-language.user.js) |
 
 ## 目录结构
 
