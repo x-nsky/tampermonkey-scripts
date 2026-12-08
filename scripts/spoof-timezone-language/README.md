@@ -1,8 +1,8 @@
-# 修改浏览器时区与语言（英语优先版）
+# 隐私检测防护
 
-按目标时区自动匹配“en + 本地语言”，并伪造时区与 `navigator` 语言接口。
+伪装浏览器时区、语言与 WebRTC，防止隐私检测泄露。按目标时区自动匹配“en + 本地语言”，默认英语优先。
 
-- 版本：1.4.2
+- 版本：1.4.3
 - 适用：所有网站（`*://*/*`）
 - 运行：`document-start`
 
@@ -37,6 +37,7 @@ https://raw.githubusercontent.com/x-nsky/tampermonkey-scripts/main/scripts/spoof
 
 ## 变更记录
 
+- 1.4.3：改名“隐私检测防护”，更贴合主题（时区 / 语言 / WebRTC，不只是时区语言）。文件名与路径不变，仍是 `spoof-timezone-language.user.js`，自动更新链接不变；但 Tampermonkey 按名字+命名空间认脚本，改名后旧名脚本可能仍在，需手动删掉旧的“修改浏览器时区与语言（英语优先版）”，避免两个同时跑。
 - 1.4.2：补齐 `Date` 取值/设置方法（`getHours` 等不再漏真实时区）；新增 WebRTC 防泄露（JS 层，强制 relay、只留 TURN、过滤 host/srflx/prflx，菜单可开关）。
 - 1.4.1：英语强制置顶（自定义输入也不例外）；补齐 `Date.toString` 等时区泄露点；补齐其他 `Intl.*` 构造器的语言泄露点；修正 `name` / `length` 泄露点；`getTimezoneOffset` 按小时缓存；预设由同一份时区规则派生并新增首尔；各处 `defineProperty` 失败不再阻断菜单；清理 v13 旧存储键。`@namespace` 保持 `http://tampermonkey.net/` 不变，避免已安装的 v1.3 / v1.4 无法识别为同一脚本而断更。
 - 1.4：英语优先版，存储键换为 `tz_lang_config_v14`，避免旧 ja 优先配置覆盖。
