@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         修改浏览器时区与语言（英语优先版）
 // @namespace    http://tampermonkey.net/
-// @version      1.4.1
-// @description  默认将英语作为第一语言，并按目标时区匹配“en + 本地语言”
+// @version      1.4.2
+// @description  默认将英语作为第一语言，并按目标时区匹配“en + 本地语言”；补齐 Date 取值与 WebRTC 防泄露
 // @match        *://*/*
 // @run-at       document-start
 // @updateURL    https://raw.githubusercontent.com/x-nsky/tampermonkey-scripts/main/scripts/spoof-timezone-language/spoof-timezone-language.user.js
@@ -111,6 +111,14 @@
             merged = merged.concat(nonEnParts);
         }
         return dedupeCaseInsensitive(merged);
+    }
+
+    const WEBRTC_KEY = 'spoof_webrtc_enabled_v142';
+    let webrtcEnabled = true;
+    try {
+        webrtcEnabled = GM_getValue(WEBRTC_KEY, true);
+    } catch (e) {
+        webrtcEnabled = true;
     }
 
     // 使用 v14 存储键，确保旧缓存不会继续覆盖为日语优先；顺手清理 v13 旧键
@@ -282,6 +290,134 @@
     } catch (e) {
         // 忽略
     }
+
+    // 2a. 伪造 Date 取值 / 设置方法。
+    // 只改 getTimezoneOffset 没用：getHours/getDate/getFullYear 等是按系统时区直接算的，
+    // 不走 getTimezoneOffset，new Date().getHours() - getUTCHours() 一减就漏真实时区。
+    // 做法：把 UTC 时间按伪造 offset 平移到“伪造本地时间”，再用 UTC 取值方法读。
+    // getUTC* / setUTC* / getTime / setTime / toUTCString / toISOString 是 UTC 本身，不改。
+    function spoofedLocalDate(dateObj) {
+        const ms = dateObj.getTime();
+        if (Number.isNaN(ms)) {
+            return null;
+        }
+        const offsetMin = calcOffsetMinutesCached(dateObj, config.tz);
+        return new OriginalDate(ms - offsetMin * 60000);
+    }
+
+    function defineDateGetter(name, utcGetter) {
+        const fn = markAsNative(function () {
+            const shifted = spoofedLocalDate(this);
+            if (!shifted) {
+                return NaN;
+            }
+            return shifted[utcGetter]();
+        }, name);
+        try {
+            Object.defineProperty(OriginalDate.prototype, name, {
+                value: fn, writable: true, configurable: true
+            });
+        } catch (e) {}
+    }
+
+    defineDateGetter('getHours', 'getUTCHours');
+    defineDateGetter('getMinutes', 'getUTCMinutes');
+    defineDateGetter('getSeconds', 'getUTCSeconds');
+    defineDateGetter('getMilliseconds', 'getUTCMilliseconds');
+    defineDateGetter('getDate', 'getUTCDate');
+    defineDateGetter('getDay', 'getUTCDay');
+    defineDateGetter('getMonth', 'getUTCMonth');
+    defineDateGetter('getFullYear', 'getUTCFullYear');
+
+    const spoofedGetYear = markAsNative(function getYear() {
+        const shifted = spoofedLocalDate(this);
+        if (!shifted) {
+            return NaN;
+        }
+        return shifted.getUTCFullYear() - 1900;
+    }, 'getYear');
+    try {
+        Object.defineProperty(OriginalDate.prototype, 'getYear', {
+            value: spoofedGetYear, writable: true, configurable: true
+        });
+    } catch (e) {}
+
+    function applySpoofedSetter(dateObj, utcSetterName, args) {
+        const ms = dateObj.getTime();
+        if (Number.isNaN(ms)) {
+            return NaN;
+        }
+        const offset1 = calcOffsetMinutesCached(dateObj, config.tz);
+        const shifted = new OriginalDate(ms - offset1 * 60000);
+        const shiftedMs = shifted[utcSetterName].apply(shifted, args);
+        let newMs = shiftedMs + offset1 * 60000;
+        // 跨 DST 切换点时 offset 可能变了，再按新时间算一次
+        const offset2 = calcOffsetMinutesCached(new OriginalDate(newMs), config.tz);
+        if (offset2 !== offset1) {
+            newMs = shiftedMs + offset2 * 60000;
+        }
+        dateObj.setTime(newMs);
+        return newMs;
+    }
+
+    function defineDateSetter(name, utcSetterName, arityFn) {
+        const fn = markAsNative(arityFn, name);
+        try {
+            Object.defineProperty(OriginalDate.prototype, name, {
+                value: fn, writable: true, configurable: true
+            });
+        } catch (e) {}
+    }
+
+    defineDateSetter('setHours', 'setUTCHours', function setHours(hour, min, sec, ms) {
+        return applySpoofedSetter(this, 'setUTCHours', arguments);
+    });
+    defineDateSetter('setMinutes', 'setUTCMinutes', function setMinutes(min, sec, ms) {
+        return applySpoofedSetter(this, 'setUTCMinutes', arguments);
+    });
+    defineDateSetter('setSeconds', 'setUTCSeconds', function setSeconds(sec, ms) {
+        return applySpoofedSetter(this, 'setUTCSeconds', arguments);
+    });
+    defineDateSetter('setMilliseconds', 'setUTCMilliseconds', function setMilliseconds(ms) {
+        return applySpoofedSetter(this, 'setUTCMilliseconds', arguments);
+    });
+    defineDateSetter('setDate', 'setUTCDate', function setDate(date) {
+        return applySpoofedSetter(this, 'setUTCDate', arguments);
+    });
+    defineDateSetter('setMonth', 'setUTCMonth', function setMonth(month, date) {
+        return applySpoofedSetter(this, 'setUTCMonth', arguments);
+    });
+    defineDateSetter('setFullYear', 'setUTCFullYear', function setFullYear(year, month, date) {
+        return applySpoofedSetter(this, 'setUTCFullYear', arguments);
+    });
+    const spoofedSetYear = markAsNative(function setYear(year) {
+        const ms = this.getTime();
+        if (Number.isNaN(ms)) {
+            return NaN;
+        }
+        const fullYear = year >= 0 && year <= 99 ? 1900 + year : year;
+        return applySpoofedSetter(this, 'setUTCFullYear', [fullYear]);
+    }, 'setYear');
+    try {
+        Object.defineProperty(OriginalDate.prototype, 'setYear', {
+            value: spoofedSetYear, writable: true, configurable: true
+        });
+    } catch (e) {}
+
+    // toDateString 也按伪造时区来，否则和 getDate 对不上
+    const spoofedDateToDateString = markAsNative(function toDateString() {
+        if (Number.isNaN(this.getTime())) {
+            return originalDateToString.call(this);
+        }
+        const p = spoofedDateParts(this);
+        const m = p.map;
+        return m.weekday + ' ' + m.month + ' ' + m.day + ' ' + m.year;
+    }, 'toDateString');
+    try {
+        Object.defineProperty(OriginalDate.prototype, 'toDateString', {
+            value: spoofedDateToDateString, writable: true, configurable: true
+        });
+    } catch (e) {}
 
     // 2b. 伪造 Date.prototype.toString / toTimeString / toLocale*，
     // 否则 offset 说是东京，toString 却显示真实时区，一眼对不上。
@@ -478,6 +614,109 @@
         }
     });
 
+    // 4. WebRTC 防泄露（JS 层，能覆盖大多数标准用法，但不是浏览器级）。
+    // AdGuard 那种扩展是在浏览器层改 webRTCIPHandlingPolicy、直接拦 STUN，
+    // 油猴只能在 JS 层拦截：强制 relay、只留 TURN 中继、过滤掉 host/srflx/prflx 候选。
+    // 注意：这会弄坏需要点对点直连的视频通话（Meet / Zoom 等），菜单里可一键开关。
+    // 已知局限：Worker / iframe 提前拿到原生引用的绕过、getStats 里的候选 IP、浏览器底层 UDP，
+    // 这些 JS 层拦不住，想彻底还得靠扩展或浏览器设置。
+    function shouldAllowIceCandidate(candidate) {
+        if (!candidate) {
+            return true; // null = 候选收集结束，放行
+        }
+        if (candidate.type && candidate.type !== 'relay') {
+            return false;
+        }
+        const str = candidate.candidate || '';
+        if (/typ\s+(host|srflx|prflx)/i.test(str)) {
+            return false;
+        }
+        return true;
+    }
+
+    if (webrtcEnabled) {
+        try {
+            const OriginalRTCPeerConnection =
+                window.RTCPeerConnection || window.webkitRTCPeerConnection || window.mozRTCPeerConnection;
+            if (typeof OriginalRTCPeerConnection === 'function') {
+                const originalAddEventListener = OriginalRTCPeerConnection.prototype.addEventListener;
+
+                function SpoofedRTCPeerConnection() {
+                    if (!new.target) {
+                        return new SpoofedRTCPeerConnection(arguments[0]);
+                    }
+                    const userConfig = arguments[0] || {};
+                    // 只保留 TURN/TURNS 中继，STUN 直接丢掉；没有中继就空数组，连接会失败但 IP 不漏
+                    const keptServers = Array.isArray(userConfig.iceServers)
+                        ? userConfig.iceServers.filter((s) => {
+                            const urls = [].concat(s.urls || s.url || []);
+                            return urls.some((u) => String(u).startsWith('turn:') || String(u).startsWith('turns:'));
+                        })
+                        : [];
+                    const forcedConfig = Object.assign({}, userConfig, {
+                        iceTransportPolicy: 'relay',
+                        iceServers: keptServers
+                    });
+                    const pc = new OriginalRTCPeerConnection(forcedConfig);
+
+                    let userHandler = null;
+                    const filteringHandler = function (event) {
+                        if (event && event.candidate && !shouldAllowIceCandidate(event.candidate)) {
+                            return;
+                        }
+                        if (typeof userHandler === 'function') {
+                            userHandler.call(pc, event);
+                        }
+                    };
+                    try {
+                        Object.defineProperty(pc, 'onicecandidate', {
+                            get: function () { return userHandler ? filteringHandler : null; },
+                            set: function (fn) { userHandler = fn; },
+                            configurable: true,
+                            enumerable: true
+                        });
+                    } catch (e) {}
+
+                    try {
+                        pc.addEventListener = markAsNative(function addEventListener(type, listener, options) {
+                            if (type === 'icecandidate' && typeof listener === 'function') {
+                                const wrapped = function (event) {
+                                    if (event && event.candidate && !shouldAllowIceCandidate(event.candidate)) {
+                                        return;
+                                    }
+                                    listener.call(this, event);
+                                };
+                                return originalAddEventListener.call(pc, type, wrapped, options);
+                            }
+                            return originalAddEventListener.apply(pc, arguments);
+                        }, 'addEventListener');
+                    } catch (e) {}
+
+                    return pc;
+                }
+
+                SpoofedRTCPeerConnection.prototype = OriginalRTCPeerConnection.prototype;
+                Object.defineProperty(SpoofedRTCPeerConnection.prototype, 'constructor', {
+                    value: SpoofedRTCPeerConnection, writable: true, configurable: true
+                });
+                markAsNative(SpoofedRTCPeerConnection, 'RTCPeerConnection');
+                defineFnName(SpoofedRTCPeerConnection, 'RTCPeerConnection');
+
+                ['RTCPeerConnection', 'webkitRTCPeerConnection', 'mozRTCPeerConnection'].forEach((key) => {
+                    try {
+                        if (key in window) {
+                            Object.defineProperty(window, key, {
+                                value: SpoofedRTCPeerConnection, writable: true, configurable: true
+                            });
+                        }
+                    } catch (e) {}
+                });
+            }
+        } catch (e) {
+            // WebRTC 伪装失败不影响时区伪装
+        }
+    }
+
     // 保存并刷新
     function applyConfig(nextTz, nextLanguages) {
         const trimmedTz = String(nextTz || '').trim();
@@ -500,6 +739,11 @@
             GM_registerMenuCommand(`${prefix}${preset.label}`, () => {
                 applyConfig(preset.tz, preset.languages);
             });
+        });
+
+        GM_registerMenuCommand(`🛡️ WebRTC 防泄露：${webrtcEnabled ? '开' : '关'}（点我切换，关掉可恢复视频通话）`, () => {
+            GM_setValue(WEBRTC_KEY, !webrtcEnabled);
+            location.reload();
         });
 
         GM_registerMenuCommand(`⚙️ 自定义时区与语言 (当前: ${config.tz} / ${config.languages.join(', ')})`, () => {
